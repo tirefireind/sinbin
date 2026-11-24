@@ -1,0 +1,23 @@
+[project]
+license = "MIT"
+name = "sinbin"
+version = "0.0.0"
+description = "Deny rules plus remove-only violation ledgers: ratchet a codebase's violations down to zero."
+requires-python = ">=3.12"
+dependencies = [
+    "pathspec>=0.12",
+    "pydantic>=2",
+]
+
+[project.scripts]
+sinbin = "sinbin.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sinbin"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

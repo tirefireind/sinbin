@@ -1,0 +1,14 @@
+# Example (and the macro's own end-to-end test): "global deny float" over a tiny
+# fixture tree. Money is Decimal; the ledger beside this file lists the floats that
+# predate the rule.
+id = "deny-float"
+summary = "No float in money code: use decimal.Decimal."
+help = "Replace the float with decimal.Decimal (construct it from a str, not a float)."
+
+[scope]
+include = ["projects/sinbin/tests/example/src/**/*.py"]
+
+[check]
+kind = "regex"
+pattern = '\bfloat\b'
+key = "line"

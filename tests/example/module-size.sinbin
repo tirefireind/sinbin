@@ -1,0 +1,5 @@
+# sinbin ledger: survivors of rule `module-size` (module-size.toml).
+# REMOVE-ONLY. Fix a violation, then lower its line with `sinbin tighten`.
+# Never raise or add lines by hand: that needs `sinbin rebaseline --reason`.
+# rebaseline 2026-11-24 (+9 -0): example fixture: cart.py is the oversize module the fixture is built around
+9 projects/sinbin/tests/example/src/shop/cart.py :: lines

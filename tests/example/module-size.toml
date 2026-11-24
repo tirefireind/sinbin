@@ -1,0 +1,14 @@
+# Example (and the macro's test of `deps`): no module over 6 lines, the ones
+# already over frozen at their size in module-size.sinbin. The checker module
+# comes from the test's `deps`.
+id = "module-size"
+summary = "No module over 6 lines."
+help = "Split the module."
+limit = 6
+
+[scope]
+include = ["projects/sinbin/tests/example/src/**/*.py"]
+
+[check]
+kind = "python"
+entrypoint = "sinbin_example_checkers:line_count"
