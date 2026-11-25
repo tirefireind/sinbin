@@ -6,7 +6,6 @@ description = "Deny rules plus remove-only violation ledgers: ratchet a codebase
 requires-python = ">=3.12"
 dependencies = [
     "pathspec>=0.12",
-    "pydantic>=2",
 ]
 
 [project.scripts]

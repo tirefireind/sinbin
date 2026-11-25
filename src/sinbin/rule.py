@@ -22,41 +22,77 @@ from __future__ import annotations
 import json
 import re
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import Annotated, Any, Literal, Union
-
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from typing import Any, Mapping
 
 from sinbin.ledger import SUFFIX as LEDGER_SUFFIX
 
 RULE_SUFFIXES = (".toml", ".json")
 
 
-def _compiles(pattern: str) -> str:
+class RuleError(ValueError):
+    """A rule file that cannot be used, and which field says why."""
+
+
+def _compiles(where: str, pattern: str) -> str:
     try:
         re.compile(pattern)
     except re.error as e:
-        raise ValueError(f"pattern does not compile: {e}") from e
+        raise RuleError(f"{where}: pattern does not compile: {e}") from e
     return pattern
 
 
-Pattern = Annotated[str, Field(min_length=1)]
+def _text(where: str, value: Any, *, empty: bool = True) -> str:
+    if not isinstance(value, str) or (not empty and not value):
+        raise RuleError(f"{where}: expected {'a string' if empty else 'a non-empty string'}")
+    return value
 
 
-class _Model(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+def _texts(where: str, value: Any) -> tuple[str, ...]:
+    if not isinstance(value, (list, tuple)) or not all(isinstance(item, str) for item in value):
+        raise RuleError(f"{where}: expected a list of strings")
+    return tuple(value)
 
 
-class Scope(_Model):
+def _flag(where: str, value: Any) -> bool:
+    if type(value) is not bool:
+        raise RuleError(f"{where}: expected true or false")
+    return value
+
+
+def _choice(where: str, value: Any, choices: tuple[str, ...]) -> str:
+    if value not in choices:
+        raise RuleError(f"{where}: expected one of {', '.join(choices)}; got {value!r}")
+    return value
+
+
+def _table(where: str, value: Any, cls: type) -> dict[str, Any]:
+    """A TOML table for `cls`: a mapping naming only `cls`'s fields."""
+    if not isinstance(value, Mapping):
+        raise RuleError(f"{where}: expected a table")
+    unknown = sorted(set(value) - {f.name for f in fields(cls)})
+    if unknown:
+        raise RuleError(f"{where}: unknown field(s) {', '.join(unknown)}")
+    return dict(value)
+
+
+@dataclass(frozen=True)
+class Scope:
     """Which files the rule looks at. A file is in scope if it matches `include` and
     does not match `exclude` (both gitignore-style, relative to the root)."""
 
     include: tuple[str, ...] = ("**",)
     exclude: tuple[str, ...] = ()
 
+    @classmethod
+    def parse(cls, value: Any, where: str = "scope") -> Scope:
+        raw = _table(where, value, cls)
+        return cls(**{name: _texts(f"{where}.{name}", item) for name, item in raw.items()})
 
-class Site(_Model):
+
+@dataclass(frozen=True)
+class Site:
     """How a file's violations are bucketed in the ledger. By default the site is the
     file's path. With `pattern`, a path it matches (`re.search`) is bucketed under
     the first capture group (or the whole match): `^packages/([^/]+)/` counts per
@@ -64,10 +100,11 @@ class Site(_Model):
 
     pattern: str | None = None
 
-    @field_validator("pattern")
     @classmethod
-    def _ok(cls, pattern: str | None) -> str | None:
-        return None if pattern is None else _compiles(pattern)
+    def parse(cls, value: Any, where: str = "site") -> Site:
+        raw = _table(where, value, cls)
+        pattern = raw.get("pattern")
+        return cls(pattern=None if pattern is None else _compiles(f"{where}.pattern", _text(f"{where}.pattern", pattern)))
 
     def of(self, path: str) -> str:
         if self.pattern is None:
@@ -78,14 +115,20 @@ class Site(_Model):
         return m.group(1) if m.re.groups else m.group(0)
 
 
-class PathCheck(_Model):
+@dataclass(frozen=True)
+class PathCheck:
     """Every in-scope file is itself a violation (e.g. `__init__.py`, `*.pyc`). Narrow
     the files with the scope."""
 
-    kind: Literal["path"]
+    kind: str = "path"
+
+    @classmethod
+    def parse(cls, raw: dict[str, Any], where: str) -> PathCheck:
+        return cls()
 
 
-class RegexCheck(_Model):
+@dataclass(frozen=True)
+class RegexCheck:
     """Every match of `pattern` in an in-scope file is a violation, worth 1.
 
     `strip` blanks comments and string literals before matching (`c`, `rust`,
@@ -110,32 +153,34 @@ class RegexCheck(_Model):
       with `context = '^\\s*(?:pub\\s+)?fn\\s+(\\w+)'`. `<top>` if there is none.
     """
 
-    kind: Literal["regex"]
-    pattern: Pattern
-    key: Literal["file", "line", "match", "context"] = "file"
+    kind: str = "regex"
+    pattern: str = ""
+    key: str = "file"
     context: str | None = None
-    strip: Literal["none", "c", "rust", "python", "gdscript"] = "none"
+    strip: str = "none"
     skip: tuple[str, ...] = ()
     multiline: bool = False
 
-    @field_validator("pattern", "context")
     @classmethod
-    def _ok(cls, pattern: str | None) -> str | None:
-        return None if pattern is None else _compiles(pattern)
+    def parse(cls, raw: dict[str, Any], where: str) -> RegexCheck:
+        if "pattern" not in raw:
+            raise RuleError(f"{where}.pattern: required")
+        check = cls(
+            pattern=_compiles(f"{where}.pattern", _text(f"{where}.pattern", raw["pattern"], empty=False)),
+            key=_choice(f"{where}.key", raw.get("key", "file"), ("file", "line", "match", "context")),
+            context=(None if raw.get("context") is None else
+                     _compiles(f"{where}.context", _text(f"{where}.context", raw["context"]))),
+            strip=_choice(f"{where}.strip", raw.get("strip", "none"), ("none", "c", "rust", "python", "gdscript")),
+            skip=tuple(_compiles(f"{where}.skip", p) for p in _texts(f"{where}.skip", raw.get("skip", ()))),
+            multiline=_flag(f"{where}.multiline", raw.get("multiline", False)),
+        )
+        if check.key == "context" and not check.context:
+            raise RuleError(f'{where}: key = "context" needs a `context` pattern')
+        return check
 
-    @field_validator("skip")
-    @classmethod
-    def _skips_ok(cls, skip: tuple[str, ...]) -> tuple[str, ...]:
-        return tuple(_compiles(p) for p in skip)
 
-    @model_validator(mode="after")
-    def _context_needs_pattern(self):
-        if self.key == "context" and not self.context:
-            raise ValueError('key = "context" needs a `context` pattern')
-        return self
-
-
-class CommandCheck(_Model):
+@dataclass(frozen=True)
+class CommandCheck:
     """Run an external checker over the in-scope files.
 
     `argv` is run from the root with the in-scope paths appended. It prints one JSON
@@ -152,13 +197,24 @@ class CommandCheck(_Model):
     (e.g. it runs a benchmark).
     """
 
-    kind: Literal["command"]
-    argv: Annotated[tuple[str, ...], Field(min_length=1)]
+    kind: str = "command"
+    argv: tuple[str, ...] = ()
     ok_exit: tuple[int, ...] = (0,)
     pass_files: bool = True
 
+    @classmethod
+    def parse(cls, raw: dict[str, Any], where: str) -> CommandCheck:
+        argv = _texts(f"{where}.argv", raw.get("argv", ()))
+        if not argv:
+            raise RuleError(f"{where}.argv: required, and names at least the program")
+        ok_exit = raw.get("ok_exit", (0,))
+        if not isinstance(ok_exit, (list, tuple)) or not all(type(code) is int for code in ok_exit):
+            raise RuleError(f"{where}.ok_exit: expected a list of exit codes")
+        return cls(argv=argv, ok_exit=tuple(ok_exit), pass_files=_flag(f"{where}.pass_files", raw.get("pass_files", True)))
 
-class PythonCheck(_Model):
+
+@dataclass(frozen=True)
+class PythonCheck:
     """Call `module:function(files=..., root=..., options=...)` from the Python path.
 
     It returns an iterable of `sinbin.checkers.Violation` (or mappings with the
@@ -166,29 +222,91 @@ class PythonCheck(_Model):
     express: AST walks, import-graph limits, architecture rules, measurements.
     """
 
-    kind: Literal["python"]
-    entrypoint: Annotated[str, Field(pattern=r"^[\w.]+:[\w.]+$")]
-    options: dict[str, Any] = {}
+    kind: str = "python"
+    entrypoint: str = ""
+    options: Mapping[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def parse(cls, raw: dict[str, Any], where: str) -> PythonCheck:
+        entrypoint = _text(f"{where}.entrypoint", raw.get("entrypoint"))
+        if not re.fullmatch(r"[\w.]+:[\w.]+", entrypoint):
+            raise RuleError(f"{where}.entrypoint: expected module:function")
+        options = raw.get("options", {})
+        if not isinstance(options, Mapping):
+            raise RuleError(f"{where}.options: expected a table")
+        return cls(entrypoint=entrypoint, options=dict(options))
 
 
-Check = Annotated[Union[PathCheck, RegexCheck, CommandCheck, PythonCheck], Field(discriminator="kind")]
+Check = PathCheck | RegexCheck | CommandCheck | PythonCheck
+_CHECKS: dict[str, type] = {"path": PathCheck, "regex": RegexCheck, "command": CommandCheck, "python": PythonCheck}
 
 
-class Rule(_Model):
-    id: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]*$")]
+@dataclass(frozen=True)
+class Rule:
+    id: str
     summary: str
+    check: Check
     help: str = ""
     scope: Scope = Scope()
     site: Site = Site()
     # What any (site, key) may weigh without a ledger entry. 0 for a deny rule; a
     # size limit (e.g. 1200 LOC per module) for a ceiling, where the ledger only
     # holds the sites already over it, each frozen at its size.
-    limit: Annotated[int, Field(ge=0)] = 0
+    limit: int = 0
     # `retire`: once nothing is over the limit and the ledger is empty, the check
     # fails and says to delete the rule. For count-down ratchets whose zero means
     # the work is done, not for standing deny rules.
-    at_zero: Literal["keep", "retire"] = "keep"
-    check: Check
+    at_zero: str = "keep"
+
+    @classmethod
+    def parse(cls, value: Any) -> Rule:
+        """Every problem with the rule at once, as pydantic used to report them."""
+        raw = _table("rule", value, cls)
+        problems: list[str] = []
+
+        def field_(name: str, parse: Any) -> Any:
+            try:
+                return parse()
+            except RuleError as e:
+                problems.append(str(e))
+                return None
+
+        for name in ("id", "summary", "check"):
+            if name not in raw:
+                problems.append(f"{name}: required")
+
+        def rule_id() -> str:
+            value = _text("id", raw["id"])
+            if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", value):
+                raise RuleError(f"id: expected lowercase letters, digits and dashes; got {value!r}")
+            return value
+
+        def check() -> Check:
+            table = raw["check"]
+            if not isinstance(table, Mapping) or "kind" not in table:
+                raise RuleError("check: expected a table with a `kind`")
+            kind = _choice("check.kind", table["kind"], tuple(_CHECKS))
+            return _CHECKS[kind].parse(_table("check", table, _CHECKS[kind]), "check")
+
+        def limit() -> int:
+            value = raw.get("limit", 0)
+            if type(value) is not int or value < 0:
+                raise RuleError("limit: expected an integer of at least 0")
+            return value
+
+        parsed = {
+            "id": field_("id", rule_id) if "id" in raw else None,
+            "summary": field_("summary", lambda: _text("summary", raw["summary"])) if "summary" in raw else None,
+            "check": field_("check", check) if "check" in raw else None,
+            "help": field_("help", lambda: _text("help", raw.get("help", ""))),
+            "scope": field_("scope", lambda: Scope.parse(raw.get("scope", {}))),
+            "site": field_("site", lambda: Site.parse(raw.get("site", {}))),
+            "limit": field_("limit", limit),
+            "at_zero": field_("at_zero", lambda: _choice("at_zero", raw.get("at_zero", "keep"), ("keep", "retire"))),
+        }
+        if problems:
+            raise RuleError("; ".join(problems))
+        return cls(**parsed)
 
 
 @dataclass(frozen=True)
@@ -218,7 +336,10 @@ def _read(path: Path) -> object:
 
 
 def load_rule(path: Path, ledger_path: Path | None = None) -> RuleFile:
-    """Load and validate a rule file. Raises `ValueError` (incl. pydantic's
-    `ValidationError`) on a malformed rule, `FileNotFoundError` if absent."""
-    rule = Rule.model_validate(_read(path))
+    """Load and validate a rule file. Raises `ValueError` (a `RuleError` naming the
+    field) on a malformed rule, `FileNotFoundError` if absent."""
+    try:
+        rule = Rule.parse(_read(path))
+    except RuleError as e:
+        raise RuleError(f"{path}: {e}") from e
     return RuleFile(rule=rule, path=path, ledger_path=ledger_path or default_ledger_path(path))

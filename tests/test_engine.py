@@ -552,3 +552,41 @@ def test_audit_and_git_discovery(tmp_path):
         engine.merge_base(tmp_path, "no-such-ref")
     with pytest.raises(ValueError, match="outside"):
         engine.audit(tmp_path.parent / "elsewhere.sinbin", tmp_path, base)
+
+
+@pytest.mark.parametrize("rule,complaint", [
+    ({"id": "x", "summary": "s", "check": {"kind": "regex", "pattern": "a"}, "limt": 1}, "unknown field(s) limt"),
+    ({"id": "x", "summary": "s", "check": {"kind": "regex", "pattern": "a", "keys": "line"}}, "check: unknown field(s) keys"),
+    ({"id": "x", "summary": "s", "check": {"kind": "glob"}}, "check.kind: expected one of path, regex, command, python"),
+    ({"id": "x", "summary": "s", "check": {"kind": "regex"}}, "check.pattern: required"),
+    ({"id": "x", "summary": "s", "check": {"kind": "regex", "pattern": ""}}, "check.pattern: expected a non-empty string"),
+    ({"id": "x", "summary": "s", "check": {"kind": "regex", "pattern": "a", "key": "lines"}}, "check.key: expected one of"),
+    ({"id": "x", "summary": "s", "check": {"kind": "regex", "pattern": "a", "skip": ["("]}}, "check.skip: pattern does not compile"),
+    ({"id": "x", "summary": "s", "check": {"kind": "regex", "pattern": "a", "multiline": "yes"}}, "check.multiline: expected true or false"),
+    ({"id": "x", "summary": "s", "check": {"kind": "command", "argv": []}}, "check.argv: required"),
+    ({"id": "x", "summary": "s", "check": {"kind": "command", "argv": ["x"], "ok_exit": ["0"]}}, "check.ok_exit: expected a list of exit codes"),
+    ({"id": "x", "summary": "s", "check": {"kind": "python", "entrypoint": "nocolon"}}, "check.entrypoint: expected module:function"),
+    ({"id": "x", "summary": "s", "check": {"kind": "path"}, "limit": -1}, "limit: expected an integer of at least 0"),
+    ({"id": "x", "summary": "s", "check": {"kind": "path"}, "at_zero": "never"}, "at_zero: expected one of keep, retire"),
+    ({"id": "x", "summary": "s", "check": {"kind": "path"}, "scope": {"include": "src/**"}}, "scope.include: expected a list of strings"),
+    ({"id": "x", "summary": "s", "check": {"kind": "path"}, "site": {"pattern": "("}}, "site.pattern: pattern does not compile"),
+    ({"summary": "s", "check": {"kind": "path"}}, "id: required"),
+    ({"id": "Bad", "summary": 3, "check": {"kind": "path"}}, "id: expected lowercase letters, digits and dashes; got 'Bad'; summary: expected a string"),
+])
+def test_a_malformed_rule_is_refused_naming_every_bad_field(tmp_path, rule, complaint):
+    path = tmp_path / "bad.json"
+    path.write_text(json.dumps(rule))
+    with pytest.raises(ValueError) as refused:
+        load_rule(path)
+    assert complaint in str(refused.value) and str(path) in str(refused.value)
+
+
+def test_a_rule_loads_with_its_defaults(tmp_path):
+    path = tmp_path / "ok.json"
+    path.write_text(json.dumps({"id": "deny-x", "summary": "s",
+                                "check": {"kind": "python", "entrypoint": "m:f", "options": {"n": 1}}}))
+    rf = load_rule(path)
+    assert (rf.rule.scope.include, rf.rule.scope.exclude, rf.rule.site.pattern, rf.rule.limit, rf.rule.at_zero) == (
+        ("**",), (), None, 0, "keep")
+    assert (rf.rule.check.kind, rf.rule.check.entrypoint, dict(rf.rule.check.options)) == ("python", "m:f", {"n": 1})
+    assert rf.ledger_path == tmp_path / "ok.sinbin"

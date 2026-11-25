@@ -42,7 +42,7 @@ That one comparison covers the shapes below:
 
 ## Rules
 
-One rule per TOML (or JSON) file, validated by pydantic
+One rule per TOML (or JSON) file, validated by the standard library
 ([`rule.py`](src/sinbin/rule.py)):
 
 ```toml
@@ -289,8 +289,17 @@ Surveyed 2026-11-24 at contact-light `0464dd671` (first survey: `879d04ef`).
 
 ## Using it in another repo
 
-sinbin depends only on `pydantic` and `pathspec`. The plan is a standalone
-repository exported with fledge, consumed as a Bazel module: `projects/sinbin` plus
-`tools/sinbin/{defs.bzl,tree.bzl,sinbin_test.sh}`. Until then, vendor those and point
-the macro at your build of sinbin. Without Bazel, run `sinbin check` and
-`sinbin audit --base origin/trunk` from CI.
+sinbin depends only on `pathspec`, which is pure Python, so it ships as one
+self-contained executable: every merge that changes it publishes
+`https://cairn.tirefireind.us/v1/ns/tools/sinbin.zapp`. Another repository fetches
+that by digest (an `http_file` with its `sha256`, so the build stays hermetic and an
+upgrade is a reviewed one-line change) and runs it under any Python 3.12:
+
+```sh
+curl -fsSL -o sinbin.zapp https://cairn.tirefireind.us/v1/ns/tools/sinbin.zapp && chmod +x sinbin.zapp
+./sinbin.zapp check tools/sinbin/*.toml
+```
+
+A rule with a `python` checker needs its module importable, which a zapp cannot add;
+use a `command` checker there. The `sinbin_test` macro is this repository's; another
+repository wraps the zapp in a test of its own.

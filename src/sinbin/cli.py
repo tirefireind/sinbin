@@ -26,7 +26,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-from pydantic import ValidationError
 
 from sinbin import engine, ledger
 from sinbin.checkers import CheckerError
@@ -316,6 +315,6 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return BROKEN
-    except (ValidationError, ValueError, OSError, CheckerError) as e:
+    except (ValueError, OSError, CheckerError) as e:
         print(f"sinbin: {e}", file=sys.stderr)
         return BROKEN
