@@ -128,6 +128,7 @@ sinbin rebaseline RULE... --reason R   rewrite the ledger to what is over the li
                   [--only ENTRY]...    ... or only these entries (`SITE :: KEY`) or sites (`SITE`)
 sinbin audit [RULE...] --base REF      fail if a ledger grew since its merge-base with REF by more than its new rebaselines declare
 sinbin export [RULE...]                each rule's state as a midden annotation (JSON, stdout)
+sinbin merge-driver BASE OURS THEIRS [PATH]   git's merge driver for ledgers (see Merging)
 ```
 
 With no RULE, a command takes every rule in the checkout with a ledger beside it;
@@ -191,7 +192,40 @@ bazel run //projects/sinbin:sinbin -- tighten tools/sinbin/*.toml   # commit wha
 can import every rule's `python` checker.)
 
 Concurrent branches that each fix different violations then touch different ledger
-lines, which merge cleanly.
+lines. As text those still conflict whenever the lines are adjacent; see Merging.
+
+## Merging
+
+As text, ledgers conflict a lot: two tightens of adjacent lines, two different
+tightens of one line, and any two rebaselines (both append a note at the same place).
+Nor can a conflict be resolved by re-scanning: the ledger also records which growth
+the owner approved, which the code doesn't. So `*.sinbin` has a git merge driver
+that merges the three versions entry by entry ([`merge.py`](src/sinbin/merge.py)).
+For base `b`, ours `a`, theirs `t`:
+
+| | merged |
+|---|---|
+| `a == t` | `a` |
+| both lowered | `min(a, t)`: two fixes may be the same fix, so they aren't summed |
+| otherwise | `a + t - b`: each side's change on top of the other's |
+
+New `# rebaseline` notes from both sides are kept, ours first, once each. The merged
+ledger therefore never grows past either parent by more than the other side's new
+notes declare, so `audit` still passes after a merge or a rebase. The driver never
+sees the code: afterwards `check` may find the ledger stale (`tighten`) or, rarely,
+over (one side fixed what the other had just admitted; a person looks). A version
+that doesn't parse falls back to a text merge with conflict markers.
+
+In this repo `.gitattributes` names the driver and `tools/git/install-merge-drivers.sh`
+configures it (once per checkout; it is standard library only and runs from the
+source tree). Elsewhere:
+
+```sh
+echo '*.sinbin merge=sinbin' >> .gitattributes
+git config merge.sinbin.driver './sinbin.zapp merge-driver %O %A %B %P'
+```
+
+Where the driver isn't configured, git merges ledgers as text, as before.
 
 ## midden
 
@@ -299,6 +333,8 @@ upgrade is a reviewed one-line change) and runs it under any Python 3.12:
 curl -fsSL -o sinbin.zapp https://cairn.tirefireind.us/v1/ns/tools/sinbin.zapp && chmod +x sinbin.zapp
 ./sinbin.zapp check tools/sinbin/*.toml
 ```
+
+`./sinbin.zapp merge-driver` is the ledger merge driver (see Merging).
 
 A rule with a `python` checker needs its module importable, which a zapp cannot add;
 use a `command` checker there. The `sinbin_test` macro is this repository's; another

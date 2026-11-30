@@ -7,6 +7,7 @@
                [--only SITE[ :: KEY]]...   ... or just these entries
     sinbin audit [RULE...] --base REF      fail if a ledger grew since REF by more than its rebaselines say
     sinbin export [RULE...]                print each rule's state as a midden annotation (JSON)
+    sinbin merge-driver BASE OURS THEIRS [PATH]   git's merge driver for ledgers (%O %A %B %P)
 
 With no RULE, every rule in the checkout with a ledger beside it (audit: every
 ledger changed since REF).
@@ -27,7 +28,7 @@ import sys
 from pathlib import Path
 
 
-from sinbin import engine, ledger
+from sinbin import engine, ledger, merge
 from sinbin.checkers import CheckerError
 from sinbin.rule import RuleFile, load_rule
 
@@ -291,11 +292,18 @@ def parser() -> argparse.ArgumentParser:
         "--base", required=True, help="git revision; ledgers are compared at its merge-base with HEAD (origin/trunk)"
     )
     sub.add_parser("export", parents=[common], help="print each rule's state as a midden annotation (JSON)")
+    md = sub.add_parser("merge-driver", help="merge a ledger's three versions into OURS, as a git merge driver")
+    md.add_argument("base", help="the common ancestor (git's %%O)")
+    md.add_argument("ours", help="our version, overwritten with the merge (git's %%A)")
+    md.add_argument("theirs", help="their version (git's %%B)")
+    md.add_argument("path", nargs="?", help="the ledger's path in the tree (git's %%P)")
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
+    if args.cmd == "merge-driver":
+        return merge.main([args.base, args.ours, args.theirs, *([args.path] if args.path else [])])
     try:
         ctx = Ctx(args)
         if args.cmd == "check":
