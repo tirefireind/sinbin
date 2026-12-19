@@ -280,8 +280,10 @@ sinbin rebaseline deny-float.toml --reason "floats that predate the rule"   # wr
 sinbin check                                                                  # 0 now; 1 once a new float appears
 ```
 
-Commit the rule and its ledger together. Until a rule has a ledger beside it, `check`
-exits 2 and says how to create one.
+Commit the rule and its ledger together. Until a rule has a ledger beside it,
+`sinbin check deny-float.toml` exits 2 and says how to create one. A bare `sinbin check`
+only takes rules that have a ledger, so it passes over the new rule (or, with no ledgers
+at all, exits 2 with nothing to check).
 
 A rule with a `python` checker needs its module importable by that sinbin: add it
 with `uv tool install --with <module> ...`, or put it on `PYTHONPATH`. A `command`
