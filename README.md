@@ -8,7 +8,7 @@ import across a layer boundary) or a **site counter** (how many float crossings 
 crate, how many lines per module, how many instructions per derivation) with a
 **ledger**: a point-in-time, remove-only record of what already exists. Then:
 
-- anything over what the ledger tolerates fails `bazel test` (fix it);
+- anything over what the ledger tolerates fails `sinbin check` (fix it);
 - a ledger entry above what is actually there also fails (lower it, so the ledger only
   ever shrinks);
 - the ledger grows only through an explicit `rebaseline` that records why, in the
@@ -133,7 +133,8 @@ sinbin merge-driver BASE OURS THEIRS [PATH]   git's merge driver for ledgers (se
 
 With no RULE, a command takes every rule in the checkout with a ledger beside it;
 `audit` takes every ledger changed since the merge-base. A rule whose `python`
-checker needs a module only runs in a sinbin that can import it (see Bazel).
+checker needs a module only runs in a sinbin that can import it (install the module
+beside sinbin, or put it on `PYTHONPATH`).
 
 Exit status:
 
@@ -148,8 +149,6 @@ Common flags: `--root` (default: the git checkout, or the Bazel workspace under
 `bazel run`), `--ledger`, `--file`/`--files-from` (check exactly these files instead
 of scanning; `--files-from` names a file from the working directory, listing paths
 from the root). Rule paths resolve from the working directory, then from the root.
-
-In this repo: `bazel run //projects/sinbin:sinbin -- <command> ...` or `uv run --package sinbin sinbin ...`.
 
 ## Re-baselining
 
@@ -172,8 +171,8 @@ Review sees growth three ways:
    merge-base. Only rebaselines raise entries, and each note declares its `+N`, so a
    ledger that grew by more than its new notes declare was hand-edited, and fails.
    A rebaseline run over a hand edit doesn't launder it: the note measures from the
-   edited file and declares `+0`. In this repo the `workspace` CI job runs the audit
-   on every pull request; it needs git history, so it is not a `bazel test`.
+   edited file and declares `+0`. Run the audit in CI on every pull request; it
+   needs git history, so it can't run inside a sandboxed test.
 
 A rebaseline is the repo owner's call, not the author's.
 
@@ -182,10 +181,10 @@ A rebaseline is the repo owner's call, not the author's.
 A stale entry is never anyone's mistake: it means a violation was fixed and the
 ledger hasn't caught up. `check` exits 3 for exactly that, and `tighten` repairs it
 without ever raising anything, so CI can do it instead of failing. Where CI may push
-fixes to a branch (contact-light's `tools/ci/prerun.d/`), a fixer is one line:
+fixes to a branch, a fixer is one line:
 
 ```sh
-bazel run //projects/sinbin:sinbin -- tighten tools/sinbin/*.toml   # commit what changed
+sinbin tighten   # commit what changed
 ```
 
 (With no RULE it takes every rule with a ledger, which works when the sinbin it runs
@@ -216,20 +215,19 @@ sees the code: afterwards `check` may find the ledger stale (`tighten`) or, rare
 over (one side fixed what the other had just admitted; a person looks). A version
 that doesn't parse falls back to a text merge with conflict markers.
 
-In this repo `.gitattributes` names the driver and `tools/git/install-merge-drivers.sh`
-configures it (once per checkout; it is standard library only and runs from the
-source tree). Elsewhere:
+To use it, name the driver in `.gitattributes` and configure it once per checkout:
 
 ```sh
 echo '*.sinbin merge=sinbin' >> .gitattributes
-git config merge.sinbin.driver './sinbin.zapp merge-driver %O %A %B %P'
+git config merge.sinbin.driver 'sinbin merge-driver %O %A %B %P'
 ```
 
 Where the driver isn't configured, git merges ledgers as text, as before.
 
 ## midden
 
-The ledger in the repo is the gate. midden, separately, can keep the history:
+The ledger in the repo is the gate. midden, a store of annotations keyed by commit,
+can keep the history separately:
 `sinbin export` prints one annotation per rule, shaped for midden's
 `POST /v1/repos/{forge}/{owner}/{name}/commits/{sha}/annotations`:
 
@@ -244,98 +242,25 @@ The ledger in the repo is the gate. midden, separately, can keep the history:
 than the sizes, which would be mostly the limit times the number of oversize sites.
 midden's `series` and timeline plot it as each rule's burn-down along trunk. `counts` is per `(site, key)` while it fits midden's
 64 KiB value cap, then per site (`detail = "site"`), then omitted (`"none"`). sinbin
-never talks to midden. In this repo, the `workspace` job in
-`.forgejo/workflows/test.yaml` posts the export of `tools/sinbin/*.toml` on every trunk
-push, through `.forgejo/actions/sinbin-export`. It records and never gates. A Python
+never talks to midden: CI posts the export, recording and never gating. A Python
 publisher can pass `engine.annotation(engine.evaluate(rule_file, root))` straight to
-a client (contact-light's `midden_client.Midden.annotate` takes these dicts).
-Elsewhere, it amounts to:
+a client. From a shell, it amounts to:
 
 ```sh
-sinbin export tools/sinbin/*.toml \
+sinbin export \
   | curl -fsS -H "Authorization: Bearer $MIDDEN_TOKEN" -H 'Content-Type: application/json' \
-      --data-binary @- "$MIDDEN/v1/repos/tirefire/arrdem/source/commits/$GITHUB_SHA/annotations"
+      --data-binary @- "$MIDDEN/v1/repos/$FORGE/$OWNER/$REPO/commits/$SHA/annotations"
 ```
 
-## Bazel
+## Installing
 
-[`//tools/sinbin:defs.bzl`](../../tools/sinbin/defs.bzl) turns a rule plus its ledger
-into a test over exactly `srcs`: sandboxed, remote-executable, cached on its inputs.
-
-```starlark
-load("//tools/sinbin:defs.bzl", "sinbin_test")
-
-sinbin_test(name = "deny-float", rule = "deny-float.toml", srcs = glob(["src/**/*.py"]))
-```
-
-`srcs` must all come from one repository; the rule's scope matches paths relative to
-it. A repo-wide rule has no package whose glob reaches every file, so
-[`tree.bzl`](../../tools/sinbin/tree.bzl)'s `sinbin_tree` mirrors the checkout into
-an external repository (each matching file symlinked at its own path, every
-directory watched) and the test runs over that, still hermetic and cached:
-
-```starlark
-# MODULE.bazel
-sinbin_tree = use_repo_rule("//tools/sinbin:tree.bzl", "sinbin_tree")
-sinbin_tree(name = "sinbin_tree_init_py", dirs = ["projects", "tools"], suffixes = ["__init__.py"])
-
-# tools/sinbin/BUILD.bazel
-sinbin_test(name = "no-init-py", rule = "no-init-py.toml", srcs = ["@sinbin_tree_init_py//:files"])
-```
-
-The walk is coarse (directories and filename suffixes) and the scope does the exact
-match. It skips hidden and `bazel-*` directories and doesn't read `.gitignore`.
-contact-light's `rust_source_inventory` is the same mechanism.
-
-A `python` checker's module goes in `deps`: the test builds its own sinbin that can
-import it (`//projects/sinbin:module-size-example` is the worked example). A `command`
-checker's tools go in `data`; it runs from the root. Repo-wide rules live in
-[`tools/sinbin/`](../../tools/sinbin); package-scoped rules live with their package.
-
-## Coverage: contact-light's ratchets
-
-Surveyed 2026-11-24 at contact-light `0464dd671` (first survey: `879d04ef`).
-
-| ratchet | today | as sinbin |
-|---|---|---|
-| `tools/lint` float crossings, num primitives, radius reps, cm units | `rust_source` scanners; JSON budget per (table, crate, pattern); exact in both directions, regenerated with `--print` | A `python` checker wrapping the existing `counts()` (in the test's `deps`), with site `table/crate` and key the pattern. At `879d04ef` the generated ledgers equalled the committed budgets entry for entry (float 117/117, primitives 64/64, radius 67/67). Built-ins alone (`regex`, `strip = "rust"`, `skip` `#[cfg(test)]`, `[site]` per crate) reproduce `as f64` for 34 of 40 crates; the rest is Bazel test-only targets, which only the adapter knows |
-| `tools/lint` fixed-point order: reciprocal-first, rounded self-dot, zero literals | per-file counts over one cached Bazel inventory of production Rust (`fixed_point_ratchet`) | Reciprocal-first and zero literals: `regex`, `key = "file"` over `@cm_rust_sources` (already a `sinbin_tree`-style mirror). Rounded self-dot follows bindings: a `python` checker over the shared inventory |
-| `tools/lint` retired realizers | count per (crate, symbol) | `regex`, `[site]` per crate, `key = "match"` |
-| authority seams (`tools/godot`) | TOML inventory keyed (path, enclosing function); exact both ways; deletes itself at zero | `regex` with `key = "context"`, `at_zero = "retire"`. The per-kind split becomes one rule per kind |
-| astrolog instruction pins | exact counts in a Rust test | `command` with `pass_files = false` printing `{"site", "key", "value"}`; `limit = 0`. A move fails until it is tightened (cheaper) or rebaselined with a reason (dearer) |
-| module LOC ceilings (architecture gate) | snapshot in midden per trunk commit; a PR held to its merge-base; modules over 1200 frozen; shrinking needs no bookkeeping | A logical-LOC `python` checker with `limit = 1200`; `num` exports the overshoot. The ledger is in the repo, so a shrink must be committed, which CI tightening does without anyone noticing |
-| coupled-group (cycle) ceilings | the same gate; a group is judged against the merge-base groups it overlaps | Not covered. A group's identity changes when it splits or fuses, and sinbin matches `(site, key)` exactly. This stays custom |
-| wall-clock inventory | per-file counts of forbidden-time sites, held to the merge-base snapshot in midden | `regex` with `strip` and `key = "file"`. Same trade as the LOC gate |
-| clock-free proof (`proven.bzl`) | tests proven clock-free; the list only grows, by machine; a demotion is a reviewed deletion | Out of scope: the dual ratchet (a floor on good things, not a ceiling on bad ones) |
-| test timing bands, instruction history | noisy measurements judged against medians over trunk history | Out of scope: a ratchet needs a deterministic count. This is what commit-keyed history (midden) is for |
-
-## Prior art
-
-- `tools/help_test_coverage_allowlist.txt`: an allowlist with stale-entry detection
-  for one hard-coded check. A `python` checker could absorb it.
-- `ty_check.sh`'s `TYPED_PROJECTS` and the cleared ruff backlog: per-project
-  enrolment, a coarser ratchet driven by hand.
-- ruff `per-file-ignores` and sqlfluff `-- noqa`: waivers. They never expire and
-  nothing forces them to shrink. A sinbin `command` rule can ratchet a linter's
-  findings instead.
-- contact-light's budget ratchets (above), whose exact-in-both-directions rule this
-  generalises.
-
-## Using it in another repo
-
-sinbin depends only on `pathspec`, which is pure Python, so it ships as one
-self-contained executable: every merge that changes it publishes
-`https://cairn.tirefireind.us/v1/ns/tools/sinbin.zapp`. Another repository fetches
-that by digest (an `http_file` with its `sha256`, so the build stays hermetic and an
-upgrade is a reviewed one-line change) and runs it under any Python 3.12:
+sinbin needs Python 3.12 and one pure-Python dependency, `pathspec`:
 
 ```sh
-curl -fsSL -o sinbin.zapp https://cairn.tirefireind.us/v1/ns/tools/sinbin.zapp && chmod +x sinbin.zapp
-./sinbin.zapp check tools/sinbin/*.toml
+uv tool install git+https://github.com/tirefireind/sinbin
+sinbin check
 ```
 
-`./sinbin.zapp merge-driver` is the ledger merge driver (see Merging).
-
-A rule with a `python` checker needs its module importable, which a zapp cannot add;
-use a `command` checker there. The `sinbin_test` macro is this repository's; another
-repository wraps the zapp in a test of its own.
+A rule with a `python` checker needs its module importable by that sinbin: add it
+with `uv tool install --with <module> ...`, or put it on `PYTHONPATH`. A `command`
+checker needs nothing beyond its own tools.
