@@ -258,8 +258,30 @@ sinbin needs Python 3.12 and one pure-Python dependency, `pathspec`:
 
 ```sh
 uv tool install git+https://github.com/tirefireind/sinbin
-sinbin check
+sinbin --help
 ```
+
+A first rule: write it, record what already violates it, then check.
+
+```sh
+cat > deny-float.toml <<'TOML'
+id = "deny-float"
+summary = "No float in money code: use decimal.Decimal."
+help = "Replace the float with decimal.Decimal."
+
+[scope]
+include = ["src/**/*.py"]
+
+[check]
+kind = "regex"
+pattern = '\bfloat\b'
+TOML
+sinbin rebaseline deny-float.toml --reason "floats that predate the rule"   # writes deny-float.sinbin
+sinbin check                                                                  # 0 now; 1 once a new float appears
+```
+
+Commit the rule and its ledger together. Until a rule has a ledger beside it, `check`
+exits 2 and says how to create one.
 
 A rule with a `python` checker needs its module importable by that sinbin: add it
 with `uv tool install --with <module> ...`, or put it on `PYTHONPATH`. A `command`
